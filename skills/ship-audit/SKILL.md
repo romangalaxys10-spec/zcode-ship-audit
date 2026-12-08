@@ -136,3 +136,13 @@ markdown report and optional JSON. It reads source as text; it does not
 execute project code, so "debug flag on" means the flag is set in
 config or code that a human would ship, not that a live server was
 measured.
+
+## Smart routing: ICM / Swarmstorm / Orchestra
+
+When this skill's work is more than a chat reply, follow the `route-icm-swarm` skill (llm-orchestra).
+
+First match wins: combined pipeline+parallel → ICM stages + Swarmstorm workers; sequential resumable → ICM; independent parts → Swarmstorm; multi-model roles → orchestra; trivial → in-chat. Form first on /smart, /fable, /swarm. Skip in /fast. Never invent a board or model reply.
+
+## Generative UI form
+
+Before any multi-model, multi-seat, or pipeline run, show the `gen-ui-form` skill: ListModels → `orchestra_form` (surface `qa`) → AskUserQuestion → `orchestra_config`. Skip in `/fast` and on trivial one-file tasks. Missing tools: locked split in `~/.llm-orchestra/config.json`.

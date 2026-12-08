@@ -18,3 +18,9 @@
 - Dependency audit hook: detects the package manager and delegates to
   its audit command, reporting "skipped: tool not available" when the
   tool is missing.
+
+## 0.1.1 — 2026-12-08
+
+- Dependency-audit SKIP is not PASS (verdict is not a bare GO on unaudited deps)
+- Secret exempt tightened (test/env substrings in values no longer auto-exempt)
+- Git top-level path match for subdir scans

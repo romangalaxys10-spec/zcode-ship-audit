@@ -42,9 +42,8 @@ SECRET_PATTERNS = [
 
 SECRET_EXEMPT_VALUES = {"changeme", "change-me", "password", "secret",
                         "xxx", "your-key-here", "placeholder", "dummy",
-                        "example", "test", "redacted", "<secret>",
-                        "${", "%s", "env", "process.env", "os.environ",
-                        "os.getenv"}
+                        "example", "redacted", "<secret>"}
+SECRET_EXEMPT_PREFIXES = ("example", "dummy", "changeme", "xoxb-000")
 
 SKIP_DIR_NAMES = {".git", "node_modules", "__pycache__", ".venv", "venv",
                   ".tox", "dist", "build", ".next", "target", ".idea",
@@ -108,7 +107,7 @@ FORWARD_ONLY_COMMENT = re.compile(r"(?i)forward[- ]only|irreversib|cannot be rev
 
 class Finding:
     def __init__(self, status, check, detail, evidence=None):
-        self.status = status        # PASS | WARN | FAIL
+        self.status = status        # PASS | WARN | FAIL | SKIP
         self.check = check
         self.detail = detail
         self.evidence = evidence or []   # list of "path:line text"
@@ -124,19 +123,25 @@ def is_skipped_dir(name):
 
 
 def git_tracked(root):
-    """Return a set of relative paths tracked by git, or None."""
+    """Return (toplevel, tracked-set-relative-to-toplevel) or (None, None)."""
     try:
         out = subprocess.run(
-            ["git", "ls-files"], cwd=str(root),
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         if out.returncode != 0:
-            return None
-        return {p for p in out.stdout.splitlines() if p}
+            return None, None
+        top = Path(out.stdout.strip()).resolve()
+        out = subprocess.run(
+            ["git", "-C", str(top), "ls-files"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if out.returncode != 0:
+            return top, None
+        return top, {p for p in out.stdout.splitlines() if p}
     except (OSError, FileNotFoundError):
-        return None
+        return None, None
 
 
-def iter_files(root, tracked, include_untracked):
+def iter_files(root, tracked, include_untracked, top=None):
     """Yield (Path, relative_str, is_untracked)."""
     root = Path(root)
     for dirpath, dirnames, filenames in os.walk(root):
@@ -145,8 +150,9 @@ def iter_files(root, tracked, include_untracked):
             p = Path(dirpath) / fn
             rel = os.path.relpath(str(p), str(root))
             untracked = True
-            if tracked is not None:
-                untracked = rel.replace(os.sep, "/") not in tracked
+            if tracked is not None and top is not None:
+                repo_rel = os.path.relpath(str(p), str(top)).replace(os.sep, "/")
+                untracked = repo_rel not in tracked
             if untracked and not include_untracked:
                 continue
             yield p, rel, untracked
@@ -172,9 +178,12 @@ def scan_binary_hint(path):
 
 
 def is_secret_exempt(value):
-    v = value.strip().strip("\"'")
-    return any(v.startswith(x) or x in v[:16] for x in SECRET_EXEMPT_VALUES) \
-        or v.startswith("${") or v.startswith("%s") or len(v) < 6
+    v = value.strip().strip("\"'").lower()
+    if len(v) < 6:
+        return True
+    if v.startswith("${") or v.startswith("%s"):
+        return True
+    return v in SECRET_EXEMPT_VALUES or v.startswith(SECRET_EXEMPT_PREFIXES)
 
 
 def check_secrets(root, files):
@@ -221,7 +230,11 @@ def check_secrets(root, files):
                 stripped = line.strip()
                 if name in ("aws-secret-key", "jwt-secret-assign",
                             "hardcoded-password"):
-                    val = m.group(1) if m.groups() else ""
+                    # hardcoded-password: group 1 is the key, group 2 the value.
+                    if name == "hardcoded-password" and m.groups() and m.group(2):
+                        val = m.group(2)
+                    else:
+                        val = m.group(1) if m.groups() else ""
                     if is_secret_exempt(val):
                         continue
                 if name == "hardcoded-password" and (
@@ -561,10 +574,10 @@ def check_dependency_audit_hook(root):
     elif (root / "Gemfile").exists():
         pm, cmd = "bundler", "bundle audit"
     if pm is None:
-        return [Finding("PASS", "dependency-audit",
-                       "no recognized package manager manifest; hook not applicable")]
-    return [Finding("PASS", "dependency-audit",
-                   "delegated to the user's package manager ({0}): run `{1}` if available, else report 'skipped: {1} not available'".format(pm, cmd))]
+        return [Finding("SKIP", "dependency-audit",
+                       "no recognized package manager manifest; no audit tool ran")]
+    return [Finding("SKIP", "dependency-audit",
+                   "no audit tool ran; run `{0}` separately (skipped: {0} not run)".format(cmd))]
 
 
 # --- main ----------------------------------------------------------------
@@ -573,10 +586,13 @@ def check_dependency_audit_hook(root):
 def verdict(findings):
     fails = [f for f in findings if f.status == "FAIL"]
     warns = [f for f in findings if f.status == "WARN"]
+    skips = [f for f in findings if f.status == "SKIP"]
     if fails:
         return "BLOCK"
     if warns:
         return "GO with {0} warning(s)".format(len(warns))
+    if skips:
+        return "GO with {0} skipped check(s); not a clean GO".format(len(skips))
     return "GO"
 
 
@@ -599,8 +615,8 @@ def main():
         print("error: not a directory: {0}".format(args.root), file=sys.stderr)
         return 2
 
-    tracked = git_tracked(root)
-    file_iter = list(iter_files(root, tracked, args.include_untracked))
+    top, tracked = git_tracked(root)
+    file_iter = list(iter_files(root, tracked, args.include_untracked, top))
     source_count = sum(
         1 for _, rel, _ in file_iter
         if Path(rel).suffix in SOURCE_EXTS)
